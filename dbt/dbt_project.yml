@@ -1,0 +1,28 @@
+name: "stripe_analytics"
+version: "1.0.0"
+config-version: 2
+
+profile: "stripe"
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  stripe_analytics:
+    staging:
+      +schema: staging
+      +materialized: view
+      +tags: ["staging"]
+    marts:
+      +schema: analytics
+      +materialized: table
+      +tags: ["marts"]
+
+vars:
+  start_date: "2025-01-01"

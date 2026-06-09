@@ -1,0 +1,140 @@
+# =============================================================================
+# Staging Models - Tests et documentation
+# =============================================================================
+
+version: 2
+
+models:
+  - name: stg_transactions
+    description: >
+      Modèle de staging qui nettoie et standardise les données transactionnelles
+      OLTP. Joint les transactions avec les indicateurs de fraude et les
+      remboursements pour créer une vue enrichie. Calcule les champs dérivés :
+      date_key, heure, frais estimés (modèle Stripe 2.9% + $0.30), et flags booléens.
+    tags: ["staging", "transactions", "daily"]
+    columns:
+      - name: transaction_id
+        description: Identifiant unique UUID de la transaction (PK source)
+        data_tests:
+          - not_null
+      - name: merchant_id
+        description: UUID du marchand - FK vers stg_merchants
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('stg_merchants')
+              field: merchant_id
+      - name: customer_id
+        description: UUID du client effectuant la transaction
+        data_tests:
+          - not_null
+      - name: payment_method_id
+        description: UUID de la méthode de paiement utilisée
+        data_tests:
+          - not_null
+      - name: amount
+        description: Montant brut de la transaction en devise d'origine
+        data_tests:
+          - not_null
+      - name: currency
+        description: Code devise ISO 4217
+        data_tests:
+          - not_null
+      - name: amount_usd
+        description: Montant normalisé en USD (COALESCE avec amount si null)
+        data_tests:
+          - not_null
+      - name: status
+        description: Statut de la transaction
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ["pending", "processing", "successful", "failed", "cancelled", "refunded"]
+      - name: device_type
+        description: Type d'appareil (desktop, mobile, tablet, api, pos)
+        data_tests:
+          - accepted_values:
+              values: ["desktop", "mobile", "tablet", "api", "pos"]
+      - name: date_key
+        description: Clé de date au format YYYYMMDD - FK vers dim_date
+        data_tests:
+          - not_null
+      - name: transaction_hour
+        description: Heure de la transaction (0-23), utilisée pour l'analyse temporelle
+      - name: fraud_score
+        description: Score d'anomalie ML (0-1), COALESCE à 0 si pas d'indicateur
+        data_tests:
+          - not_null
+      - name: fraud_risk_level
+        description: Niveau de risque dérivé du ML (low/medium/high/critical)
+        data_tests:
+          - accepted_values:
+              values: ["low", "medium", "high", "critical"]
+              config:
+                where: "fraud_risk_level IS NOT NULL"
+      - name: is_fraud_flagged
+        description: Transaction signalée pour revue manuelle (boolean)
+        data_tests:
+          - not_null
+      - name: has_refund
+        description: Indicateur booléen de présence d'un remboursement
+      - name: refund_amount
+        description: Montant remboursé (0 si pas de remboursement)
+        data_tests:
+          - not_null
+      - name: estimated_fee
+        description: Frais Stripe estimés (2.9% + $0.30)
+        data_tests:
+          - not_null
+      - name: is_successful
+        description: Flag booléen - transaction réussie
+      - name: is_refunded
+        description: Flag booléen - transaction remboursée
+      - name: is_failed
+        description: Flag booléen - transaction échouée
+      - name: created_at
+        description: Timestamp de création de la transaction
+        data_tests:
+          - not_null
+
+  - name: stg_merchants
+    description: >
+      Modèle de staging pour les marchands. Joint avec la table countries
+      pour enrichir avec le nom du pays et la région. Filtre uniquement
+      les marchands actifs (is_active = TRUE).
+    tags: ["staging", "merchants"]
+    columns:
+      - name: merchant_id
+        description: Identifiant unique UUID du marchand
+        data_tests:
+          - unique
+          - not_null
+      - name: business_name
+        description: Nom commercial du marchand
+        data_tests:
+          - not_null
+      - name: industry
+        description: Secteur d'activité du marchand
+        data_tests:
+          - not_null
+      - name: country_code
+        description: Code ISO du pays du siège social
+      - name: country_name
+        description: Nom complet du pays (enrichi via jointure)
+      - name: region
+        description: Région géographique (enrichi via jointure)
+      - name: mcc_code
+        description: Merchant Category Code ISO 18245
+      - name: risk_level
+        description: Niveau de risque attribué au marchand
+        data_tests:
+          - accepted_values:
+              values: ["low", "standard", "elevated", "high"]
+              config:
+                where: "risk_level IS NOT NULL"
+      - name: is_active
+        description: Indicateur de marchand actif (toujours TRUE après filtrage)
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: [true]

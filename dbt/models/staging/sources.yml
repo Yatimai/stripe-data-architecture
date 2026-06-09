@@ -1,0 +1,301 @@
+# =============================================================================
+# Sources - Déclaration des tables OLTP PostgreSQL (CDC via Debezium)
+# =============================================================================
+
+version: 2
+
+sources:
+  - name: stripe_oltp
+    description: >
+      Base de données transactionnelle PostgreSQL 16, normalisée en 3NF.
+      Répliquée en temps réel via Debezium CDC vers Kafka.
+      Contient les données opérationnelles de la plateforme de paiement Stripe.
+    database: stripe
+    schema: public
+    loader: debezium
+    loaded_at_field: updated_at
+
+    freshness:
+      warn_after: { count: 1, period: hour }
+      error_after: { count: 6, period: hour }
+
+    tags: ["oltp", "stripe", "cdc"]
+
+    tables:
+      # -----------------------------------------------------------------
+      # Tables de référence (SCD)
+      # -----------------------------------------------------------------
+      - name: countries
+        description: >
+          Table de référence des pays. Contient les codes ISO, noms,
+          régions géographiques et fuseaux horaires.
+          Slowly Changing Dimension - mise à jour rare.
+        columns:
+          - name: country_code
+            description: "Code ISO 3166-1 alpha-2 du pays (ex: FR, US, GB)"
+            data_tests:
+              - unique
+              - not_null
+          - name: country_name
+            description: Nom complet du pays en anglais
+            data_tests:
+              - not_null
+          - name: region
+            description: Région géographique (Europe, North America, Asia, etc.)
+            data_tests:
+              - not_null
+          - name: currency_code
+            description: Code devise ISO 4217 par défaut du pays
+            data_tests:
+              - not_null
+              - relationships:
+                  to: source('stripe_oltp', 'currencies')
+                  field: currency_code
+          - name: timezone
+            description: Fuseau horaire IANA du pays
+
+      - name: currencies
+        description: >
+          Table de référence des devises avec taux de change vers USD.
+          Mise à jour quotidienne par l'API de taux de change.
+        columns:
+          - name: currency_code
+            description: "Code devise ISO 4217 (ex: EUR, USD, GBP)"
+            data_tests:
+              - unique
+              - not_null
+          - name: currency_name
+            description: Nom complet de la devise
+            data_tests:
+              - not_null
+          - name: exchange_rate_usd
+            description: Taux de change vers USD (1 unité = X USD)
+            data_tests:
+              - not_null
+
+      # -----------------------------------------------------------------
+      # Entités principales
+      # -----------------------------------------------------------------
+      - name: customers
+        description: >
+          Clients de la plateforme Stripe. Support RGPD avec soft delete
+          (champ deleted_at). Un client peut avoir plusieurs méthodes
+          de paiement et effectuer plusieurs transactions.
+        columns:
+          - name: customer_id
+            description: Identifiant unique UUID du client
+            data_tests:
+              - unique
+              - not_null
+          - name: email
+            description: Adresse email unique du client (donnée personnelle RGPD)
+            data_tests:
+              - unique
+              - not_null
+          - name: name
+            description: Nom complet du client
+            data_tests:
+              - not_null
+          - name: country_code
+            description: Code pays de résidence du client
+            data_tests:
+              - relationships:
+                  to: source('stripe_oltp', 'countries')
+                  field: country_code
+          - name: is_active
+            description: Indicateur de compte actif (false = désactivé)
+          - name: deleted_at
+            description: Date de suppression logique (RGPD soft delete)
+
+      - name: merchants
+        description: >
+          Marchands/commerçants utilisant Stripe pour accepter les paiements.
+          Chaque marchand est classé par industrie, code MCC et niveau de risque.
+        columns:
+          - name: merchant_id
+            description: Identifiant unique UUID du marchand
+            data_tests:
+              - unique
+              - not_null
+          - name: business_name
+            description: Nom commercial du marchand
+            data_tests:
+              - not_null
+          - name: industry
+            description: Secteur d'activité (e-commerce, SaaS, retail, etc.)
+            data_tests:
+              - not_null
+          - name: country_code
+            description: Code pays du siège social
+            data_tests:
+              - relationships:
+                  to: source('stripe_oltp', 'countries')
+                  field: country_code
+          - name: mcc_code
+            description: Merchant Category Code (4 chiffres, norme ISO 18245)
+          - name: risk_level
+            description: Niveau de risque du marchand
+            data_tests:
+              - accepted_values:
+                  values: ["low", "standard", "elevated", "high"]
+          - name: is_active
+            description: Indicateur de marchand actif
+
+      - name: payment_methods
+        description: >
+          Méthodes de paiement enregistrées par les clients.
+          Stocke un token PCI-DSS (jamais le numéro de carte complet).
+          Relation 1:N avec customers.
+        columns:
+          - name: payment_method_id
+            description: Identifiant unique UUID de la méthode de paiement
+            data_tests:
+              - unique
+              - not_null
+          - name: customer_id
+            description: Client propriétaire de cette méthode de paiement
+            data_tests:
+              - not_null
+              - relationships:
+                  to: source('stripe_oltp', 'customers')
+                  field: customer_id
+          - name: type
+            description: Type de méthode de paiement
+            data_tests:
+              - not_null
+              - accepted_values:
+                  values: ["card", "bank_transfer", "digital_wallet", "crypto"]
+          - name: provider
+            description: Fournisseur (visa, mastercard, apple_pay, etc.)
+          - name: token
+            description: Token PCI-DSS remplaçant le numéro de carte
+            data_tests:
+              - not_null
+
+      # -----------------------------------------------------------------
+      # Tables transactionnelles (haut volume)
+      # -----------------------------------------------------------------
+      - name: transactions
+        description: >
+          Table principale des transactions de paiement. Partitionnée par mois
+          sur created_at pour les performances. Volume attendu: ~1M lignes/mois.
+          Répliquée via Debezium CDC vers Kafka en temps réel.
+        columns:
+          - name: transaction_id
+            description: Identifiant unique UUID de la transaction
+            data_tests:
+              - not_null
+          - name: merchant_id
+            description: Marchand recevant le paiement
+            data_tests:
+              - not_null
+              - relationships:
+                  to: source('stripe_oltp', 'merchants')
+                  field: merchant_id
+          - name: customer_id
+            description: Client effectuant le paiement
+            data_tests:
+              - not_null
+              - relationships:
+                  to: source('stripe_oltp', 'customers')
+                  field: customer_id
+          - name: payment_method_id
+            description: Méthode de paiement utilisée
+            data_tests:
+              - not_null
+          - name: amount
+            description: Montant de la transaction dans la devise d'origine
+            data_tests:
+              - not_null
+          - name: currency
+            description: Code devise ISO 4217 de la transaction
+            data_tests:
+              - not_null
+              - relationships:
+                  to: source('stripe_oltp', 'currencies')
+                  field: currency_code
+          - name: amount_usd
+            description: Montant converti en USD pour normalisation
+          - name: status
+            description: Statut actuel de la transaction
+            data_tests:
+              - not_null
+              - accepted_values:
+                  values: ["pending", "processing", "successful", "failed", "cancelled", "refunded"]
+          - name: device_type
+            description: Type d'appareil utilisé pour la transaction
+            data_tests:
+              - accepted_values:
+                  values: ["desktop", "mobile", "tablet", "api", "pos"]
+          - name: created_at
+            description: Date/heure de création de la transaction (clé de partition)
+            data_tests:
+              - not_null
+
+      - name: refunds
+        description: >
+          Remboursements liés aux transactions. Chaque remboursement référence
+          une transaction existante. Supporte remboursement partiel ou total.
+        columns:
+          - name: refund_id
+            description: Identifiant unique UUID du remboursement
+            data_tests:
+              - unique
+              - not_null
+          - name: transaction_id
+            description: Transaction remboursée
+            data_tests:
+              - not_null
+          - name: amount
+            description: Montant du remboursement
+            data_tests:
+              - not_null
+          - name: reason
+            description: Motif du remboursement
+            data_tests:
+              - not_null
+              - accepted_values:
+                  values: ["customer_request", "duplicate", "fraudulent", "product_issue", "other"]
+          - name: status
+            description: Statut du remboursement
+            data_tests:
+              - not_null
+              - accepted_values:
+                  values: ["pending", "processing", "completed", "failed"]
+          - name: initiated_by
+            description: Initiateur du remboursement
+            data_tests:
+              - accepted_values:
+                  values: ["customer", "merchant", "system", "admin"]
+
+      - name: fraud_indicators
+        description: >
+          Résultats de l'analyse de fraude pour chaque transaction.
+          Calculés par le modèle ML de détection d'anomalies (score 0-1).
+          Alimenté en temps réel via Kafka Streams.
+        columns:
+          - name: indicator_id
+            description: Identifiant unique UUID de l'indicateur
+            data_tests:
+              - unique
+              - not_null
+          - name: transaction_id
+            description: Transaction analysée
+            data_tests:
+              - not_null
+          - name: anomaly_score
+            description: Score d'anomalie ML entre 0 (normal) et 1 (fraude certaine)
+            data_tests:
+              - not_null
+          - name: risk_level
+            description: Niveau de risque dérivé du score
+            data_tests:
+              - not_null
+              - accepted_values:
+                  values: ["low", "medium", "high", "critical"]
+          - name: is_flagged
+            description: Indicateur de transaction signalée pour revue manuelle
+            data_tests:
+              - not_null
+          - name: model_version
+            description: Version du modèle ML ayant produit le score

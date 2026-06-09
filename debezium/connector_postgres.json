@@ -1,0 +1,47 @@
+{
+  "name": "stripe-postgres-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "stripe_admin",
+    "database.password": "${POSTGRES_PASSWORD}",
+    "database.dbname": "stripe_oltp",
+    "database.server.name": "stripe",
+    "topic.prefix": "stripe",
+
+    "plugin.name": "pgoutput",
+    "publication.name": "stripe_cdc_publication",
+    "slot.name": "stripe_cdc_slot",
+
+    "table.include.list": "public.transactions,public.refunds,public.fraud_indicators,public.customers,public.merchants",
+
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": false,
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": false,
+
+    "transforms": "unwrap,route",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": false,
+    "transforms.unwrap.delete.handling.mode": "rewrite",
+    "transforms.unwrap.add.fields": "op,table,source.ts_ms",
+
+    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.route.regex": "stripe\\.public\\.(.*)",
+    "transforms.route.replacement": "stripe.$1",
+
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "double",
+    "time.precision.mode": "connect",
+
+    "heartbeat.interval.ms": 10000,
+    "tombstones.on.delete": true,
+
+    "errors.tolerance": "all",
+    "errors.log.enable": true,
+    "errors.log.include.messages": true,
+    "errors.deadletterqueue.topic.name": "stripe.dlq",
+    "errors.deadletterqueue.topic.replication.factor": 1
+  }
+}

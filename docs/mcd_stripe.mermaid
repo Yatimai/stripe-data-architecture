@@ -1,0 +1,90 @@
+---
+title: "MCD - Modèle Conceptuel de Données Stripe (Méthode MERISE)"
+---
+
+erDiagram
+    PAYS ||--o{ CLIENT : "réside dans"
+    PAYS ||--o{ MARCHAND : "siège dans"
+    PAYS }|--|| DEVISE : "utilise"
+
+    CLIENT ||--o{ METHODE_PAIEMENT : "possède (1,N)"
+    CLIENT ||--o{ TRANSACTION : "effectue (1,N)"
+
+    MARCHAND ||--o{ TRANSACTION : "reçoit (1,N)"
+
+    METHODE_PAIEMENT ||--o{ TRANSACTION : "utilisée pour (1,N)"
+
+    DEVISE ||--o{ TRANSACTION : "libellée en"
+
+    TRANSACTION ||--o| REMBOURSEMENT : "peut donner lieu à (0,1)"
+    TRANSACTION ||--o| INDICATEUR_FRAUDE : "analysée par (0,1)"
+
+    PAYS {
+        code_pays PK "CHAR(2) - ISO 3166-1"
+        nom_pays string
+        region string
+        fuseau_horaire string
+    }
+
+    DEVISE {
+        code_devise PK "CHAR(3) - ISO 4217"
+        nom_devise string
+        taux_change_usd decimal
+    }
+
+    CLIENT {
+        id_client PK "UUID"
+        email string "UNIQUE"
+        nom string
+        telephone string
+        est_actif boolean
+        date_suppression timestamp "RGPD soft delete"
+    }
+
+    MARCHAND {
+        id_marchand PK "UUID"
+        nom_commercial string
+        raison_sociale string
+        industrie string
+        code_mcc string "ISO 18245"
+        niveau_risque string "low|standard|elevated|high"
+        est_actif boolean
+    }
+
+    METHODE_PAIEMENT {
+        id_methode PK "UUID"
+        type string "card|bank_transfer|digital_wallet|crypto"
+        fournisseur string "visa|mastercard|apple_pay..."
+        quatre_derniers string
+        token string "PCI-DSS"
+        est_defaut boolean
+    }
+
+    TRANSACTION {
+        id_transaction PK "UUID"
+        montant decimal "CHECK > 0"
+        montant_usd decimal
+        statut string "pending|successful|failed|refunded"
+        type_appareil string
+        adresse_ip inet
+        cle_idempotence string "UNIQUE"
+        metadonnees jsonb
+        date_creation timestamp "Clé de partition"
+    }
+
+    REMBOURSEMENT {
+        id_remboursement PK "UUID"
+        montant decimal
+        motif string "customer_request|duplicate|fraudulent..."
+        statut string "pending|processing|completed|failed"
+        initie_par string "customer|merchant|system|admin"
+    }
+
+    INDICATEUR_FRAUDE {
+        id_indicateur PK "UUID"
+        score_anomalie decimal "0 à 1"
+        niveau_risque string "low|medium|high|critical"
+        est_signale boolean
+        fraude_confirmee boolean
+        version_modele string
+    }

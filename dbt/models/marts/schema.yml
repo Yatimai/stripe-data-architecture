@@ -1,0 +1,217 @@
+# =============================================================================
+# Marts Models - Tests et documentation (Star Schema OLAP)
+# =============================================================================
+
+version: 2
+
+models:
+  - name: dim_date
+    description: >
+      Dimension calendrier générée de 2024 à 2026. Contient les attributs
+      temporels standard (année, trimestre, mois, semaine, jour) ainsi que
+      le calendrier fiscal Stripe (année fiscale démarrant en février).
+      Materialized: table. Rafraîchie lors de chaque dbt run.
+    tags: ["marts", "dimension", "date"]
+    columns:
+      - name: date_key
+        description: "Clé surrogate au format YYYYMMDD (ex: 20250315)"
+        data_tests:
+          - unique
+          - not_null
+      - name: full_date
+        description: Date complète au format DATE
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: Année (2024-2026)
+        data_tests:
+          - not_null
+      - name: quarter
+        description: Trimestre calendaire (1-4)
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4]
+      - name: month
+        description: Mois (1-12)
+        data_tests:
+          - not_null
+      - name: month_name
+        description: Nom du mois en anglais
+        data_tests:
+          - not_null
+      - name: week
+        description: Numéro de semaine ISO
+      - name: day_of_month
+        description: Jour du mois (1-31)
+      - name: day_of_week
+        description: Jour de la semaine (0=dimanche, 6=samedi)
+      - name: day_name
+        description: Nom du jour en anglais
+      - name: is_weekend
+        description: Indicateur week-end (samedi/dimanche)
+        data_tests:
+          - not_null
+      - name: fiscal_year
+        description: Année fiscale Stripe (commence en février)
+        data_tests:
+          - not_null
+      - name: fiscal_quarter
+        description: Trimestre fiscal Stripe (1-4)
+        data_tests:
+          - not_null
+
+  - name: dim_merchant
+    description: >
+      Dimension marchand avec support SCD Type 2 (Slowly Changing Dimension).
+      Chaque ligne représente une version du marchand avec effective_from,
+      effective_to et is_current. Enrichie avec le pays et la région
+      via jointure sur countries.
+    tags: ["marts", "dimension", "merchant", "scd2"]
+    columns:
+      - name: merchant_key
+        description: Clé surrogate auto-incrémentée pour le star schema
+        data_tests:
+          - unique
+          - not_null
+      - name: merchant_id
+        description: Identifiant naturel UUID du marchand (business key)
+        data_tests:
+          - not_null
+      - name: business_name
+        description: Nom commercial
+        data_tests:
+          - not_null
+      - name: industry
+        description: Secteur d'activité
+        data_tests:
+          - not_null
+      - name: country
+        description: Nom du pays du siège social
+      - name: region
+        description: Région géographique
+      - name: mcc_code
+        description: Merchant Category Code
+      - name: risk_level
+        description: Niveau de risque
+        data_tests:
+          - accepted_values:
+              values: ["low", "standard", "elevated", "high"]
+              config:
+                where: "risk_level IS NOT NULL"
+      - name: is_current
+        description: Indicateur de version courante (SCD Type 2)
+        data_tests:
+          - not_null
+      - name: effective_from
+        description: Date de début de validité de cette version
+        data_tests:
+          - not_null
+      - name: effective_to
+        description: Date de fin de validité (9999-12-31 si courante)
+        data_tests:
+          - not_null
+
+  - name: fact_transactions
+    description: >
+      Table de faits centrale du star schema. Contient toutes les transactions
+      enrichies avec les clés surrogate des dimensions (date, merchant, customer,
+      payment_method, location, currency). Materialized: incremental sur
+      transaction_id pour optimiser les chargements quotidiens.
+      Mesures: montant, montant USD, remboursement, frais, montant net, score fraude.
+    tags: ["marts", "fact", "transactions", "incremental"]
+    columns:
+      - name: transaction_key
+        description: Clé primaire de la table de faits (= transaction_id UUID)
+        data_tests:
+          - not_null
+      - name: date_key
+        description: FK vers dim_date - clé de date YYYYMMDD
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: merchant_key
+        description: FK vers dim_merchant - clé surrogate du marchand
+        data_tests:
+          - relationships:
+              to: ref('dim_merchant')
+              field: merchant_key
+              config:
+                where: "merchant_key IS NOT NULL"
+      - name: transaction_amount
+        description: Montant brut de la transaction en devise d'origine
+      - name: amount_usd
+        description: Montant normalisé en USD
+      - name: refund_amount
+        description: Montant remboursé (0 si aucun)
+      - name: fee_amount
+        description: Frais Stripe estimés (2.9% + $0.30)
+      - name: net_amount
+        description: Montant net (amount_usd - refund - fees)
+      - name: fraud_score
+        description: Score d'anomalie ML (0 à 1)
+      - name: status
+        description: Statut de la transaction
+        data_tests:
+          - accepted_values:
+              values: ["pending", "processing", "successful", "failed", "cancelled", "refunded"]
+              config:
+                where: "status IS NOT NULL"
+      - name: is_successful
+        description: Flag booléen - transaction réussie
+      - name: is_refunded
+        description: Flag booléen - transaction remboursée
+      - name: is_flagged_fraud
+        description: Flag booléen - transaction signalée fraude
+      - name: created_at
+        description: Timestamp de création
+        data_tests:
+          - not_null
+
+  - name: mv_daily_revenue
+    description: >
+      Table pré-agrégée du chiffre d'affaires quotidien par marchand.
+      Rafraîchie par Airflow toutes les heures. Optimise les dashboards
+      Metabase en évitant des agrégations lourdes à la volée.
+      Contient: volumes, compteurs, taux de remboursement, alertes fraude.
+    tags: ["marts", "aggregate", "revenue", "daily"]
+    columns:
+      - name: date_key
+        description: Clé de date YYYYMMDD
+        data_tests:
+          - not_null
+      - name: merchant_key
+        description: Clé surrogate du marchand
+        data_tests:
+          - not_null
+      - name: business_name
+        description: Nom commercial du marchand
+        data_tests:
+          - not_null
+      - name: transaction_count
+        description: Nombre total de transactions ce jour
+        data_tests:
+          - not_null
+      - name: successful_count
+        description: Nombre de transactions réussies
+      - name: gross_volume
+        description: Volume brut total en devise d'origine
+      - name: gross_volume_usd
+        description: Volume brut total normalisé en USD
+      - name: total_refunds
+        description: Total des remboursements
+      - name: total_fees
+        description: Total des frais Stripe
+      - name: net_revenue
+        description: Revenu net (gross - refunds - fees)
+      - name: avg_transaction
+        description: Montant moyen par transaction
+      - name: refund_count
+        description: Nombre de remboursements
+      - name: fraud_flagged_count
+        description: Nombre de transactions signalées fraude
+      - name: refund_rate_pct
+        description: Taux de remboursement en pourcentage
